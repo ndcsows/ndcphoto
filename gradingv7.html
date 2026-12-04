@@ -1,0 +1,1756 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>iPad 試卷極速批改平台</title>
+    <!-- 引入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 PDF.js 用於高速渲染掃描試卷 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- 引入 pdf-lib 用於將紅筆批改與印章匯出成新 PDF -->
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+    <!-- 引入 Google Fonts Inter & Noto Sans TC -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', 'Noto Sans TC', sans-serif;
+            overscroll-behavior: none;
+            user-select: none;
+            -webkit-user-select: none;
+            height: 100vh;
+            height: 100dvh;
+        }
+        #viewer-scroll-area {
+            touch-action: pan-x pan-y;
+            -webkit-overflow-scrolling: touch;
+            padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+        }
+        #canvas-wrapper, #draw-canvas {
+            touch-action: manipulation;
+            -webkit-touch-callout: none;
+        }
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+        .scrub-zone {
+            touch-action: none;
+            cursor: ns-resize;
+        }
+        input[type="range"].ipad-slider {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+        }
+        input[type="range"].ipad-slider::-webkit-slider-runnable-track {
+            height: 10px;
+            border-radius: 9999px;
+            background: #1e293b;
+            border: 1px solid #334155;
+        }
+        input[type="range"].ipad-slider::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background: #6366f1;
+            border: 2px solid #ffffff;
+            margin-top: -9px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.4);
+        }
+        #floating-nav {
+            bottom: calc(0.75rem + env(safe-area-inset-bottom));
+        }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 w-screen overflow-hidden flex flex-col">
+
+    <header class="bg-slate-900 border-b border-slate-800 px-2 sm:px-3 py-1.5 flex items-center justify-between gap-1.5 z-30 shrink-0 shadow-lg">
+        <div class="flex items-center gap-1.5 shrink-0">
+            <label for="pdf-upload" class="cursor-pointer bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition text-white px-2.5 py-1.5 rounded-xl font-semibold text-xs sm:text-sm flex items-center gap-1 shadow">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
+                <span class="hidden lg:inline">載入 PDF</span>
+                <span class="lg:hidden">載入</span>
+            </label>
+            <input type="file" id="pdf-upload" accept="application/pdf" class="hidden">
+            <input type="file" id="progress-upload" accept="application/json,.json" class="hidden">
+
+            <button id="toggle-sidebar-btn" class="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 active:scale-95 transition flex items-center gap-1 text-xs sm:text-sm font-semibold" title="展開/收埋計分卡與學生名單">
+                <svg class="w-4 h-4 text-indigo-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                <span>計分</span>
+            </button>
+
+            <div id="student-badge" class="hidden md:flex items-center gap-1.5 bg-slate-800/90 border border-slate-700 px-2.5 py-1 rounded-xl">
+                <span class="text-xs font-bold text-amber-400 max-w-[90px] truncate" id="badge-student-name">未載入</span>
+                <span class="text-slate-600">|</span>
+                <span class="text-xs text-slate-300 whitespace-nowrap" id="badge-page-info">P. 0/0</span>
+                <span id="autosave-status" class="hidden xl:inline-flex items-center gap-1 text-[11px] text-emerald-400 bg-emerald-950/60 border border-emerald-700/50 px-2 py-0.5 rounded-full">
+                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                    已存
+                </span>
+            </div>
+        </div>
+
+        <div class="flex items-center gap-1 bg-slate-850 p-1 rounded-2xl border border-slate-800 min-w-0">
+            <div class="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                <button data-tool="pen" class="tool-btn active bg-rose-600 text-white px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition active:scale-95 shrink-0" title="紅筆批改">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                    <span class="hidden lg:inline">紅筆</span>
+                </button>
+                <button data-tool="highlighter" class="tool-btn text-slate-300 hover:bg-slate-800 px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition active:scale-95 shrink-0" title="黃色熒光筆">
+                    <svg class="w-4 h-4 text-yellow-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"/></svg>
+                    <span class="hidden lg:inline">重點</span>
+                </button>
+                <button data-tool="eraser" class="tool-btn text-slate-300 hover:bg-slate-800 px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition active:scale-95 shrink-0" title="橡皮擦">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"/></svg>
+                    <span class="hidden lg:inline">擦膠</span>
+                </button>
+
+                <div class="h-4 w-px bg-slate-700 mx-0.5 shrink-0"></div>
+
+                <button data-tool="stamp-tick" class="tool-btn text-emerald-400 hover:bg-slate-800 px-2 py-1 rounded-xl text-base font-bold transition active:scale-95 shrink-0" title="點擊試卷蓋上 ✓">✓</button>
+                <button data-tool="stamp-cross" class="tool-btn text-rose-400 hover:bg-slate-800 px-2 py-1 rounded-xl text-base font-bold transition active:scale-95 shrink-0" title="點擊試卷蓋上 ✗">✗</button>
+                <button data-tool="stamp-1" class="tool-btn text-amber-400 hover:bg-slate-800 px-2 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition active:scale-95 shrink-0" title="點擊試卷蓋上 +1">+1</button>
+                <button data-tool="stamp-2" class="tool-btn text-amber-400 hover:bg-slate-800 px-2 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition active:scale-95 shrink-0" title="點擊試卷蓋上 +2">+2</button>
+            </div>
+
+            <div class="h-5 w-px bg-slate-700 mx-0.5 shrink-0"></div>
+
+            <button id="undo-btn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition active:scale-95 shrink-0" title="復原上一筆">
+                <svg class="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"/></svg>
+                <span class="hidden sm:inline">復原</span>
+            </button>
+            <!-- 新增：取消復原(重做)按鈕 -->
+            <button id="redo-btn" class="bg-slate-800 hover:bg-slate-700 text-slate-200 px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 transition active:scale-95 shrink-0" title="重做上一筆">
+                <svg class="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10h-10a8 8 0 00-8 8v2M21 10l-6 6m6-6l-6-6"/></svg>
+                <span class="hidden sm:inline">重做</span>
+            </button>
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+            <button id="palm-reject-btn" class="bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 transition active:scale-95" title="開啟後僅限 Apple Pencil 畫線，手指專用於捲動與雙指縮放頁面">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 11c0 3.517-1.009 6.799-2.753 9.571m-3.44-2.04l.054-.09A13.916 13.916 0 008 11a4 4 0 118 0c0 1.017-.07 2.019-.203 3m-2.118 6.844A21.88 21.88 0 0015.171 17m3.839 1.132c.645-2.266.99-4.659.99-7.132A8 8 0 008 4.07M3 15.364c.64-1.319 1-2.8 1-4.364 0-1.457.39-2.823 1.07-4"/></svg>
+                <span id="palm-status-text" class="hidden sm:inline">Pencil 專用</span>
+            </button>
+
+            <button id="export-modal-btn" class="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold flex items-center gap-1 shadow active:scale-95 transition">
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                <span>匯出</span>
+            </button>
+        </div>
+    </header>
+
+    <div class="flex-1 flex overflow-hidden relative min-h-0">
+        <div id="sidebar-backdrop" class="hidden fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] z-20 transition-opacity"></div>
+
+        <aside id="left-sidebar" class="fixed top-[53px] bottom-0 left-0 w-80 max-w-[85vw] bg-slate-900/95 backdrop-blur-md border-r border-slate-700 flex flex-col shrink-0 transition-transform duration-300 ease-out z-30 shadow-2xl">
+            <div class="px-3 py-2 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
+                <span class="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                    <svg class="w-4 h-4 text-indigo-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+                    計分卡與學生名單
+                </span>
+                <button id="close-sidebar-btn" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1 active:scale-95 transition">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7"/></svg>
+                    收埋
+                </button>
+            </div>
+
+            <div class="p-3 bg-slate-850 border-b border-slate-700 flex items-center justify-between">
+                <span class="text-xs text-slate-400 font-medium">每位學生試卷頁數：</span>
+                <div class="flex items-center gap-1.5">
+                    <button id="dec-pages-btn" type="button" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center justify-center active:scale-95 transition">-</button>
+                    <div id="pages-per-student-display" data-pages="4" class="scrub-zone w-12 h-8 bg-slate-900 border border-slate-600 rounded-lg flex items-center justify-center text-sm font-bold text-white select-none" title="按住上下或左右拉動可調校頁數">4</div>
+                    <button id="inc-pages-btn" type="button" class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold flex items-center justify-center active:scale-95 transition">+</button>
+                    <span class="text-xs text-slate-400 ml-0.5">頁</span>
+                </div>
+            </div>
+
+            <div id="grading-card" class="p-3 bg-slate-900/60 border-b border-slate-700 space-y-2.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-xs font-semibold text-indigo-400 uppercase tracking-wider">計分卡 (按住格子上下拉動調分)</span>
+                    <span class="text-xs text-slate-400">總滿分: <strong id="max-total-score-label" class="text-slate-200">47</strong></span>
+                </div>
+                
+                <div>
+                    <input type="text" id="student-name-input" placeholder="學生姓名 / 班號" class="w-full bg-slate-800 border border-slate-600 rounded-lg px-2.5 py-1.5 text-sm text-white focus:outline-none focus:border-indigo-500">
+                </div>
+
+                <div id="dynamic-parts-grid" class="grid grid-cols-4 gap-1.5 text-center max-h-40 overflow-y-auto no-scrollbar">
+                </div>
+
+                <div id="score-slider-panel" class="bg-slate-950/90 border border-indigo-500/40 rounded-xl p-2.5 space-y-2 shadow-inner">
+                    <div class="flex items-center justify-between text-xs">
+                        <span id="slider-target-label" class="text-indigo-300 font-bold">P1 得分 (可拖拉滑桿或上方格子)</span>
+                        <span id="slider-value-badge" class="bg-indigo-600 text-white font-bold px-2 py-0.5 rounded-md text-xs">- / 14</span>
+                    </div>
+                    
+                    <div class="py-1">
+                        <input type="range" id="score-range-slider" class="ipad-slider w-full" min="0" max="20" step="0.5" value="0">
+                    </div>
+
+                    <div class="grid grid-cols-5 gap-1 text-xs font-bold">
+                        <button type="button" data-step="-1" class="step-score-btn py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95">-1</button>
+                        <button type="button" data-step="-0.5" class="step-score-btn py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 active:scale-95">-0.5</button>
+                        <button type="button" data-step="0.5" class="step-score-btn py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 active:scale-95">+0.5</button>
+                        <button type="button" data-step="1" class="step-score-btn py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 active:scale-95">+1</button>
+                        <button type="button" id="slider-full-btn" class="py-1.5 rounded-lg bg-emerald-600/30 border border-emerald-500/50 text-emerald-300 active:scale-95">滿分</button>
+                    </div>
+                </div>
+
+                <div class="flex items-center justify-between pt-1">
+                    <div class="text-sm font-bold">
+                        總分：<span id="total-score" class="text-xl text-amber-400">0</span> <span class="text-slate-400 text-xs">/ <span id="total-max-bottom">47</span></span>
+                    </div>
+                    <button id="stamp-total-btn" type="button" class="bg-amber-600/30 hover:bg-amber-600/50 border border-amber-500/50 text-amber-300 px-2.5 py-1.5 rounded-lg text-xs font-semibold active:scale-95 transition">
+                        蓋上總分印章
+                    </button>
+                </div>
+            </div>
+
+            <div class="px-3 py-2 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
+                <span class="text-xs font-semibold text-slate-400">學生列表 (點擊快速切換)</span>
+                <span id="student-count-badge" class="text-xs bg-slate-800 text-slate-300 px-2 py-0.5 rounded-full">0 人</span>
+            </div>
+            
+            <div id="student-list" class="flex-1 overflow-y-auto p-2 space-y-1.5">
+                <div class="text-center text-slate-500 text-xs py-10 px-4 leading-relaxed">
+                    請先點擊左上角「載入 PDF」<br>選擇掃描的試卷檔案
+                </div>
+            </div>
+        </aside>
+
+        <main class="flex-1 flex flex-col bg-slate-950 relative overflow-hidden min-h-0">
+            <!-- 修改：移除 flex justify-center，改為 text-center 以避免放大後邊緣被截斷 -->
+            <div id="viewer-scroll-area" class="flex-1 overflow-auto p-3 sm:p-6 text-center whitespace-nowrap">
+                
+                <div id="empty-state" class="my-auto max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center shadow-2xl space-y-5 mx-auto mt-20 whitespace-normal">
+                    <div class="w-16 h-16 bg-indigo-600/20 text-indigo-400 rounded-2xl flex items-center justify-center mx-auto">
+                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                    </div>
+                    <div>
+                        <h2 class="text-xl font-bold text-white mb-2">專為 iPad 設計的試卷批改台</h2>
+                        <p class="text-sm text-slate-400 leading-relaxed">
+                            解決掃描 PDF 轉頁困難！支援<strong class="text-indigo-400">按學生自動分組</strong>、<strong class="text-amber-400">同題橫向跳頁</strong>、<strong class="text-emerald-400">Apple Pencil 無延遲連筆與雙指縮放拖曳</strong>。
+                        </p>
+                    </div>
+                    <label for="pdf-upload" class="cursor-pointer block w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-3.5 px-6 rounded-2xl shadow-lg shadow-indigo-600/30 transition active:scale-95">
+                        選擇掃描試卷 PDF 開始批改
+                    </label>
+                    <label for="progress-upload" class="cursor-pointer block w-full bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold py-3 px-6 rounded-2xl transition active:scale-95 text-sm">
+                        載入先前備份的進度檔 (.JSON)
+                    </label>
+                    <p class="text-xs text-slate-500">所有檔案均在您的 iPad 本機瀏覽器自動即時儲存，即使 Safari 意外重新整理亦會自動還原進度。</p>
+                </div>
+
+                <!-- 修改：加入 inline-block text-left 確保置中且可完整捲動 -->
+                <div id="canvas-wrapper" class="hidden relative shadow-2xl rounded-lg overflow-hidden bg-white ring-1 ring-slate-700 origin-top-left inline-block text-left align-middle whitespace-normal">
+                    <canvas id="pdf-canvas" class="block"></canvas>
+                    <canvas id="draw-canvas" class="absolute top-0 left-0 cursor-crosshair"></canvas>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <div id="floating-nav" class="hidden fixed left-1/2 -translate-x-1/2 bg-slate-900/95 backdrop-blur-md border border-slate-700/90 px-2 sm:px-3 py-1.5 sm:py-2 rounded-2xl shadow-2xl flex items-center justify-center gap-1 sm:gap-2 z-30 max-w-[98vw]">
+        <div class="flex items-center gap-1 pr-1.5 sm:pr-2 border-r border-slate-700 shrink-0">
+            <button id="zoom-out-btn" class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-200 active:scale-95" title="縮小">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM13 10H7"/></svg>
+            </button>
+            <span id="zoom-level-text" class="hidden sm:inline-block text-xs font-semibold text-slate-300 w-10 text-center">100%</span>
+            <button id="zoom-in-btn" class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-200 active:scale-95" title="放大">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0zM10 7v3m0 0v3m0-3h3m-3 0H7"/></svg>
+            </button>
+        </div>
+
+        <div class="flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <button id="prev-page-btn" class="px-2.5 sm:px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs sm:text-sm font-semibold flex items-center gap-1 active:scale-95 transition">
+                <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                <span>上頁</span>
+            </button>
+            
+            <button id="next-page-btn" class="px-2.5 sm:px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs sm:text-sm font-semibold flex items-center gap-1 shadow active:scale-95 transition">
+                <span>下頁</span>
+                <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+            </button>
+        </div>
+
+        <div class="pl-1.5 sm:pl-2 border-l border-slate-700 flex items-center gap-1 sm:gap-1.5 shrink-0">
+            <button id="prev-student-same-page-btn" class="px-2 sm:px-3 py-2 rounded-xl bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/40 text-amber-300 text-xs sm:text-sm font-bold flex items-center gap-0.5 sm:gap-1 active:scale-95 transition" title="直接跳到上一位學生的同一頁">
+                <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 19l-7-7 7-7m8 14l-7-7 7-7"/></svg>
+                <span>上位同頁</span>
+            </button>
+            <button id="next-student-same-page-btn" class="px-2.5 sm:px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs sm:text-sm font-bold flex items-center gap-0.5 sm:gap-1 shadow active:scale-95 transition" title="直接跳到下一位學生的同一頁，方便全班統一批改同一頁題目！">
+                <span>下位同頁</span>
+                <svg class="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 5l7 7-7 7M5 5l7 7-7 7"/></svg>
+            </button>
+        </div>
+    </div>
+
+    <div id="export-modal" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+        <div class="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div class="flex items-center justify-between">
+                <h3 class="text-lg font-bold text-white">匯出批改成果</h3>
+                <button id="close-export-modal" class="text-slate-400 hover:text-white p-1">✕</button>
+            </div>
+            
+            <p class="text-sm text-slate-400">
+                您可以將全班分數匯出為 Excel (CSV) 成績表，或將所有紅筆批改與印章直接合併至原始 PDF 中下載。
+            </p>
+
+            <div class="space-y-3">
+                <button id="download-progress-btn" class="w-full bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/50 text-amber-200 font-semibold py-3 px-4 rounded-2xl flex items-center justify-between transition active:scale-95">
+                    <div class="flex items-center gap-3">
+                        <span class="p-2 bg-amber-500/20 text-amber-300 rounded-xl">💾</span>
+                        <div class="text-left">
+                            <div class="text-sm font-bold">儲存批改進度檔 (.JSON)</div>
+                            <div class="text-xs text-amber-300/80">備份整份試卷、紅筆筆跡與分數以便日後續改</div>
+                        </div>
+                    </div>
+                    <span>→</span>
+                </button>
+
+                <label for="progress-upload" class="cursor-pointer w-full bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold py-2.5 px-4 rounded-2xl flex items-center justify-between transition active:scale-95">
+                    <div class="flex items-center gap-3">
+                        <span class="p-2 bg-slate-700 text-slate-300 rounded-xl">📂</span>
+                        <div class="text-left">
+                            <div class="text-sm font-bold">載入批改進度檔 (.JSON)</div>
+                            <div class="text-xs text-slate-400">從檔案還原先前未改完的進度</div>
+                        </div>
+                    </div>
+                    <span>→</span>
+                </label>
+
+                <button id="download-csv-btn" class="w-full bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-semibold py-3 px-4 rounded-2xl flex items-center justify-between transition active:scale-95">
+                    <div class="flex items-center gap-3">
+                        <span class="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl">📊</span>
+                        <div class="text-left">
+                            <div class="text-sm font-bold">匯出全班成績表 (.CSV)</div>
+                            <div class="text-xs text-slate-400">可用 Excel / Numbers 直接開啟</div>
+                        </div>
+                    </div>
+                    <span>→</span>
+                </button>
+
+                <button id="download-pdf-btn" class="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-semibold py-3 px-4 rounded-2xl flex items-center justify-between shadow-lg transition active:scale-95">
+                    <div class="flex items-center gap-3">
+                        <span class="p-2 bg-white/20 text-white rounded-xl">📄</span>
+                        <div class="text-left">
+                            <div class="text-sm font-bold">匯出已批改的完整 PDF</div>
+                            <div class="text-xs text-indigo-200">保留所有紅筆手寫與分數印章</div>
+                        </div>
+                    </div>
+                    <span>→</span>
+                </button>
+            </div>
+
+            <div id="export-progress" class="hidden text-center text-xs text-amber-400 font-medium py-2">
+                正在合成已批改 PDF，請稍候...
+            </div>
+        </div>
+    </div>
+
+    <div id="toast" class="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-800 border border-slate-600 text-white px-4 py-2 rounded-full text-xs font-semibold shadow-xl opacity-0 pointer-events-none transition-opacity duration-300">
+        提示訊息
+    </div>
+
+    <div id="scrub-floating-hud" class="hidden fixed z-50 pointer-events-none bg-indigo-600 text-white border-2 border-white px-3.5 py-1.5 rounded-2xl shadow-2xl font-bold text-base -translate-x-1/2 -translate-y-full">
+        P1: 8.5 分
+    </div>
+
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        const PRESET_STUDENTS_18 = [
+            "學生 #1 (F1B)", "Chan Wai Ting (3) F1A", "Alvin (33) F1A", "Vinci Ha (10) F1A",
+            "Haerry (6) F1E", "Ethan Duen (16) F1B", "Vinn Ryle (24) F1B", "Elsa (4) F1B",
+            "Chen Yat Woly Suki F1A", "Matthew Chong (7) F1A", "Frances (14) F1B", "Issac (17) F1B",
+            "Chery (5) F1B", "Miguel (2B) F1B", "Henry (24) F1A", "Martin (28) F1B",
+            "Polly (8) F1A", "Yoko (28) F1A"
+        ];
+
+        const state = {
+            pdfDoc: null,
+            pdfBytes: null,
+            pdfFileName: '',
+            totalPages: 0,
+            currentPage: 1,
+            pagesPerStudent: 4,
+            scale: 1.25,
+            currentTool: 'pen',
+            palmRejection: true,
+            annotations: {},
+            redoStack: {}, // 新增：重做紀錄
+            studentsData: [],
+            pageMaxScores: {},
+            isDrawing: false,
+            activePointerId: null,
+            activeTouchId: null,
+            currentStroke: null,
+            isSidebarOpen: false,
+            isPinching: false
+        };
+
+        const DB_NAME = 'iPadGraderAutoSaveDB';
+        const STORE_NAME = 'gradingSession';
+
+        function openGraderDB() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(DB_NAME, 1);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(STORE_NAME)) {
+                        db.createObjectStore(STORE_NAME);
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => reject(req.error);
+            });
+        }
+
+        let autoSaveTimer = null;
+        function scheduleAutoSave(savePdfBinary = false) {
+            if (!state.pdfDoc) return;
+            const statusEl = document.getElementById('autosave-status');
+            if (statusEl) {
+                statusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span> 儲存中`;
+            }
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = setTimeout(async () => {
+                try {
+                    const db = await openGraderDB();
+                    const tx = db.transaction(STORE_NAME, 'readwrite');
+                    const store = tx.objectStore(STORE_NAME);
+                    const metaPayload = {
+                        pdfFileName: state.pdfFileName,
+                        totalPages: state.totalPages,
+                        currentPage: state.currentPage,
+                        pagesPerStudent: state.pagesPerStudent,
+                        scale: state.scale,
+                        annotations: state.annotations,
+                        studentsData: state.studentsData,
+                        pageMaxScores: state.pageMaxScores,
+                        savedAt: Date.now()
+                    };
+                    store.put(metaPayload, 'latestMeta');
+                    if (savePdfBinary && state.pdfBytes) {
+                        store.put(state.pdfBytes, 'latestPdfBytes');
+                    }
+                    tx.oncomplete = () => {
+                        if (statusEl) {
+                            const timeStr = new Date().toLocaleTimeString('zh-HK', { hour: '2-digit', minute: '2-digit' });
+                            statusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span> 已存 ${timeStr}`;
+                        }
+                    };
+                } catch (err) {
+                    console.warn('自動儲存失敗:', err);
+                }
+            }, 350);
+        }
+
+        async function restoreSessionFromDB() {
+            try {
+                const db = await openGraderDB();
+                const tx = db.transaction(STORE_NAME, 'readonly');
+                const store = tx.objectStore(STORE_NAME);
+
+                const meta = await new Promise((res) => {
+                    const r = store.get('latestMeta');
+                    r.onsuccess = () => res(r.result);
+                    r.onerror = () => res(null);
+                });
+                const pdfBytes = await new Promise((res) => {
+                    const r = store.get('latestPdfBytes');
+                    r.onsuccess = () => res(r.result);
+                    r.onerror = () => res(null);
+                });
+
+                if (meta && pdfBytes) {
+                    await loadPdfAndState(pdfBytes, meta);
+                    showToast(`已自動還原上次進度（第 ${state.currentPage} 頁）！`);
+                }
+            } catch (err) {
+                console.warn('讀取自動儲存失敗:', err);
+            }
+        }
+
+        async function loadPdfAndState(arrayBuffer, savedMeta = null, fileName = '') {
+            state.pdfBytes = arrayBuffer.slice(0);
+            state.pdfFileName = savedMeta?.pdfFileName || fileName || '試卷.pdf';
+
+            const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer.slice(0) });
+            state.pdfDoc = await loadingTask.promise;
+            state.totalPages = state.pdfDoc.numPages;
+
+            if (savedMeta) {
+                state.pagesPerStudent = savedMeta.pagesPerStudent || 4;
+                state.currentPage = Math.min(state.totalPages, Math.max(1, savedMeta.currentPage || 1));
+                state.annotations = savedMeta.annotations || {};
+                state.studentsData = savedMeta.studentsData || [];
+                state.pageMaxScores = savedMeta.pageMaxScores || {};
+                pagesDisplayEl.textContent = state.pagesPerStudent;
+                buildDynamicGradingGrid();
+                initStudentsData();
+            } else {
+                state.currentPage = 1;
+                state.annotations = {};
+                initStudentsData();
+            }
+            state.redoStack = {}; // 重置重做紀錄
+
+            emptyState.classList.add('hidden');
+            canvasWrapper.classList.remove('hidden');
+            floatingNav.classList.remove('hidden');
+
+            if (savedMeta?.scale) {
+                state.scale = savedMeta.scale;
+            } else {
+                const containerWidth = viewerScrollArea.clientWidth - 40;
+                const firstPage = await state.pdfDoc.getPage(1);
+                const unscaledViewport = firstPage.getViewport({ scale: 1 });
+                state.scale = Math.min(1.6, Math.max(0.7, containerWidth / unscaledViewport.width));
+            }
+
+            await renderPage(state.currentPage);
+            renderStudentSidebar();
+            updateHeaderAndCard();
+
+            if (window.innerWidth < window.innerHeight) {
+                setSidebarState(false);
+            }
+        }
+
+        const pdfUpload = document.getElementById('pdf-upload');
+        const pdfCanvas = document.getElementById('pdf-canvas');
+        const drawCanvas = document.getElementById('draw-canvas');
+        const pdfCtx = pdfCanvas.getContext('2d');
+        const drawCtx = drawCanvas.getContext('2d');
+        const canvasWrapper = document.getElementById('canvas-wrapper');
+        const emptyState = document.getElementById('empty-state');
+        const floatingNav = document.getElementById('floating-nav');
+        const viewerScrollArea = document.getElementById('viewer-scroll-area');
+
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            toast.textContent = msg;
+            toast.classList.remove('opacity-0');
+            clearTimeout(toast._timer);
+            toast._timer = setTimeout(() => toast.classList.add('opacity-0'), 2200);
+        }
+
+        const leftSidebar = document.getElementById('left-sidebar');
+        const sidebarBackdrop = document.getElementById('sidebar-backdrop');
+        const toggleSidebarBtn = document.getElementById('toggle-sidebar-btn');
+
+        function setSidebarState(open) {
+            state.isSidebarOpen = open;
+            if (open) {
+                leftSidebar.classList.remove('-translate-x-full');
+                sidebarBackdrop.classList.remove('hidden');
+                toggleSidebarBtn.classList.add('ring-2', 'ring-indigo-500', 'bg-slate-700');
+            } else {
+                leftSidebar.classList.add('-translate-x-full');
+                sidebarBackdrop.classList.add('hidden');
+                toggleSidebarBtn.classList.remove('ring-2', 'ring-indigo-500', 'bg-slate-700');
+            }
+        }
+
+        setSidebarState(window.innerWidth >= 1150);
+
+        toggleSidebarBtn.addEventListener('click', () => {
+            setSidebarState(!state.isSidebarOpen);
+        });
+
+        document.getElementById('close-sidebar-btn').addEventListener('click', () => {
+            setSidebarState(false);
+        });
+
+        sidebarBackdrop.addEventListener('click', () => {
+            setSidebarState(false);
+        });
+
+        pdfUpload.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            try {
+                showToast('正在載入掃描試卷...');
+                const arrayBuffer = await file.arrayBuffer();
+                await loadPdfAndState(arrayBuffer, null, file.name);
+                scheduleAutoSave(true);
+                showToast(`成功載入 ${state.totalPages} 頁試卷並已開啟自動儲存！`);
+            } catch (err) {
+                console.error(err);
+                showToast('載入 PDF 失敗，請確認檔案格式。');
+            }
+        });
+
+        window.addEventListener('DOMContentLoaded', () => {
+            restoreSessionFromDB();
+        });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden' && state.pdfDoc) {
+                scheduleAutoSave(false);
+            }
+        });
+
+        function initStudentsData() {
+            const numStudents = Math.ceil(state.totalPages / state.pagesPerStudent);
+            const oldData = state.studentsData;
+            state.studentsData = [];
+
+            for (let i = 0; i < numStudents; i++) {
+                const defaultName = (state.totalPages === 72 && state.pagesPerStudent === 4 && PRESET_STUDENTS_18[i])
+                    ? PRESET_STUDENTS_18[i]
+                    : `學生 #${i + 1}`;
+                
+                state.studentsData.push({
+                    index: i,
+                    name: oldData[i]?.name || defaultName,
+                    scores: oldData[i]?.scores || {}
+                });
+            }
+            document.getElementById('student-count-badge').textContent = `${numStudents} 人`;
+        }
+
+        let isRenderingPage = false;
+        let pendingRenderPage = null;
+
+        async function renderPage(pageNum) {
+            if (!state.pdfDoc) return;
+            if (isRenderingPage) {
+                pendingRenderPage = pageNum;
+                return;
+            }
+            isRenderingPage = true;
+            try {
+                const page = await state.pdfDoc.getPage(pageNum);
+                const viewport = page.getViewport({ scale: state.scale });
+
+                const dpr = window.devicePixelRatio || 1;
+                const targetW = Math.floor(viewport.width);
+                const targetH = Math.floor(viewport.height);
+
+                pdfCanvas.width = Math.floor(viewport.width * dpr);
+                pdfCanvas.height = Math.floor(viewport.height * dpr);
+                pdfCanvas.style.width = `${targetW}px`;
+                pdfCanvas.style.height = `${targetH}px`;
+
+                drawCanvas.width = pdfCanvas.width;
+                drawCanvas.height = pdfCanvas.height;
+                drawCanvas.style.width = `${targetW}px`;
+                drawCanvas.style.height = `${targetH}px`;
+
+                canvasWrapper.style.width = `${targetW}px`;
+                canvasWrapper.style.height = `${targetH}px`;
+                canvasWrapper.style.transform = '';
+
+                pdfCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+                await page.render({ canvasContext: pdfCtx, viewport }).promise;
+
+                document.getElementById('zoom-level-text').textContent = `${Math.round(state.scale * 100)}%`;
+                redrawAnnotations();
+            } finally {
+                isRenderingPage = false;
+                if (pendingRenderPage !== null) {
+                    const nextP = pendingRenderPage;
+                    pendingRenderPage = null;
+                    renderPage(nextP);
+                }
+            }
+        }
+
+        function redrawAnnotations() {
+            const dpr = window.devicePixelRatio || 1;
+            const w = drawCanvas.width / dpr;
+            const h = drawCanvas.height / dpr;
+            drawCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            drawCtx.clearRect(0, 0, w, h);
+
+            const list = state.annotations[state.currentPage] || [];
+            list.forEach(item => {
+                if (item.type === 'stroke') {
+                    if (!item.points || item.points.length === 0) return;
+                    drawCtx.save();
+                    drawCtx.lineCap = 'round';
+                    drawCtx.lineJoin = 'round';
+                    drawCtx.strokeStyle = item.color;
+                    drawCtx.fillStyle = item.color;
+                    drawCtx.lineWidth = item.width * state.scale;
+                    drawCtx.globalAlpha = item.alpha || 1;
+
+                    if (item.points.length === 1) {
+                        drawCtx.beginPath();
+                        drawCtx.arc(item.points[0].x * w, item.points[0].y * h, (item.width * state.scale) / 2, 0, Math.PI * 2);
+                        drawCtx.fill();
+                    } else {
+                        drawCtx.beginPath();
+                        drawCtx.moveTo(item.points[0].x * w, item.points[0].y * h);
+                        for (let i = 1; i < item.points.length; i++) {
+                            drawCtx.lineTo(item.points[i].x * w, item.points[i].y * h);
+                        }
+                        drawCtx.stroke();
+                    }
+                    drawCtx.restore();
+                } else if (item.type === 'stamp') {
+                    drawCtx.save();
+                    const fontSize = (item.size || 28) * state.scale;
+                    drawCtx.font = `bold ${fontSize}px 'Inter', 'Noto Sans TC', sans-serif`;
+                    drawCtx.fillStyle = item.color || '#e11d48';
+                    drawCtx.textAlign = 'center';
+                    drawCtx.textBaseline = 'middle';
+                    
+                    if (item.box) {
+                        const textMetrics = drawCtx.measureText(item.text);
+                        const padX = 12 * state.scale;
+                        const padY = 8 * state.scale;
+                        const bw = textMetrics.width + padX * 2;
+                        const bh = fontSize + padY * 1.5;
+                        drawCtx.strokeStyle = item.color || '#e11d48';
+                        drawCtx.lineWidth = 2.5 * state.scale;
+                        drawCtx.strokeRect(item.x * w - bw / 2, item.y * h - bh / 2, bw, bh);
+                    }
+                    drawCtx.fillText(item.text, item.x * w, item.y * h);
+                    drawCtx.restore();
+                }
+            });
+        }
+
+        const pagesDisplayEl = document.getElementById('pages-per-student-display');
+        const studentListEl = document.getElementById('student-list');
+        const studentNameInput = document.getElementById('student-name-input');
+        const dynamicPartsGrid = document.getElementById('dynamic-parts-grid');
+        const totalScoreEl = document.getElementById('total-score');
+        const maxTotalScoreLabel = document.getElementById('max-total-score-label');
+        const totalMaxBottom = document.getElementById('total-max-bottom');
+
+        function initPageMaxScores() {
+            const defaultFour = { 1: 14, 2: 18, 3: 7, 4: 8 };
+            for (let p = 1; p <= state.pagesPerStudent; p++) {
+                if (state.pageMaxScores[p] === undefined) {
+                    state.pageMaxScores[p] = (state.pagesPerStudent === 4 && defaultFour[p]) ? defaultFour[p] : 10;
+                }
+            }
+            updateMaxTotalDisplay();
+        }
+
+        function getMaxTotalScore() {
+            let maxSum = 0;
+            for (let p = 1; p <= state.pagesPerStudent; p++) {
+                maxSum += (parseFloat(state.pageMaxScores[p]) || 0);
+            }
+            return maxSum;
+        }
+
+        function updateMaxTotalDisplay() {
+            const maxTotal = getMaxTotalScore();
+            maxTotalScoreLabel.textContent = maxTotal;
+            totalMaxBottom.textContent = maxTotal;
+        }
+
+        let activeTarget = { type: 'score', page: 1 };
+        const scrubHud = document.getElementById('scrub-floating-hud');
+        const scoreRangeSlider = document.getElementById('score-range-slider');
+        const sliderTargetLabel = document.getElementById('slider-target-label');
+        const sliderValueBadge = document.getElementById('slider-value-badge');
+
+        function syncSliderWithTarget() {
+            const p = activeTarget.page;
+            if (p > state.pagesPerStudent) activeTarget.page = 1;
+            const curPage = activeTarget.page;
+            const maxVal = parseFloat(state.pageMaxScores[curPage]) || 10;
+
+            document.querySelectorAll('.scrub-cell-box').forEach(box => {
+                box.classList.remove('ring-2', 'ring-indigo-400', 'bg-slate-700/80');
+            });
+            const activeBox = document.getElementById(`cell-box-${curPage}`);
+            if (activeBox) {
+                activeBox.classList.add('ring-2', 'ring-indigo-400', 'bg-slate-700/80');
+            }
+
+            if (activeTarget.type === 'max') {
+                sliderTargetLabel.textContent = `設定 P${curPage} 滿分 (可拉動上方括號或滑桿)`;
+                scoreRangeSlider.min = 0;
+                scoreRangeSlider.max = 20;
+                scoreRangeSlider.step = 1;
+                scoreRangeSlider.value = maxVal;
+                sliderValueBadge.textContent = `滿分 ${maxVal}`;
+                sliderValueBadge.className = 'bg-amber-600 text-white font-bold px-2 py-0.5 rounded-md text-xs';
+            } else {
+                const idx = state.pdfDoc ? Math.floor((state.currentPage - 1) / state.pagesPerStudent) : 0;
+                const rawScore = (state.studentsData[idx] && state.studentsData[idx].scores[curPage] !== undefined && state.studentsData[idx].scores[curPage] !== '')
+                    ? parseFloat(state.studentsData[idx].scores[curPage])
+                    : null;
+                sliderTargetLabel.textContent = `P${curPage} 得分 (按住格子上下拉動或拖滑桿)`;
+                scoreRangeSlider.min = 0;
+                scoreRangeSlider.max = maxVal;
+                scoreRangeSlider.step = 0.5;
+                scoreRangeSlider.value = rawScore !== null ? rawScore : 0;
+                sliderValueBadge.textContent = `${rawScore !== null ? rawScore : '-'} / ${maxVal}`;
+                sliderValueBadge.className = 'bg-indigo-600 text-white font-bold px-2 py-0.5 rounded-md text-xs';
+            }
+        }
+
+        function setTargetValue(type, page, newVal) {
+            if (type === 'max') {
+                const clampedMax = Math.max(0, Math.min(100, Math.round(newVal)));
+                state.pageMaxScores[page] = clampedMax;
+                const maxLabel = document.getElementById(`max-val-${page}`);
+                if (maxLabel) maxLabel.textContent = clampedMax;
+                updateMaxTotalDisplay();
+            } else {
+                const maxVal = parseFloat(state.pageMaxScores[page]) || 10;
+                const clampedScore = Math.max(0, Math.min(maxVal, Math.round(newVal * 2) / 2));
+                if (state.pdfDoc) {
+                    const idx = Math.floor((state.currentPage - 1) / state.pagesPerStudent);
+                    if (state.studentsData[idx]) {
+                        state.studentsData[idx].scores[page] = clampedScore;
+                        totalScoreEl.textContent = calculateStudentTotal(state.studentsData[idx]);
+                        renderStudentSidebar();
+                    }
+                }
+                const scoreLabel = document.getElementById(`score-val-${page}`);
+                if (scoreLabel) {
+                    scoreLabel.textContent = clampedScore;
+                    scoreLabel.classList.remove('text-slate-400');
+                    scoreLabel.classList.add('text-amber-300');
+                }
+            }
+            syncSliderWithTarget();
+            scheduleAutoSave(false);
+        }
+
+        function attachScrubGesture(el, type, page) {
+            let isDragging = false;
+            let startX = 0;
+            let startY = 0;
+            let startVal = 0;
+
+            el.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
+                el.setPointerCapture(e.pointerId);
+                isDragging = true;
+                startX = e.clientX;
+                startY = e.clientY;
+                activeTarget = { type, page };
+
+                if (type === 'max') {
+                    startVal = parseFloat(state.pageMaxScores[page]) || 10;
+                } else {
+                    const idx = state.pdfDoc ? Math.floor((state.currentPage - 1) / state.pagesPerStudent) : 0;
+                    const existing = state.studentsData[idx]?.scores[page];
+                    startVal = (existing !== undefined && existing !== '') ? parseFloat(existing) : 0;
+                }
+                syncSliderWithTarget();
+            });
+
+            el.addEventListener('pointermove', (e) => {
+                if (!isDragging) return;
+                const deltaY = startY - e.clientY;
+                const deltaX = e.clientX - startX;
+                const primaryDelta = Math.abs(deltaY) >= Math.abs(deltaX) ? deltaY : deltaX;
+
+                const step = type === 'max' ? 1 : 0.5;
+                const stepsMoved = Math.round(primaryDelta / 14);
+                const nextVal = startVal + stepsMoved * step;
+
+                setTargetValue(type, page, nextVal);
+
+                const curDisplay = type === 'max'
+                    ? `P${page} 滿分: ${state.pageMaxScores[page]}`
+                    : `P${page} 得分: ${document.getElementById(`score-val-${page}`)?.textContent || 0} / ${state.pageMaxScores[page]}`;
+                scrubHud.textContent = curDisplay;
+                scrubHud.style.left = `${e.clientX}px`;
+                scrubHud.style.top = `${e.clientY - 24}px`;
+                scrubHud.classList.remove('hidden');
+            });
+
+            const endDrag = (e) => {
+                if (!isDragging) return;
+                isDragging = false;
+                scrubHud.classList.add('hidden');
+                try { el.releasePointerCapture(e.pointerId); } catch (_) {}
+            };
+
+            el.addEventListener('pointerup', endDrag);
+            el.addEventListener('pointercancel', endDrag);
+        }
+
+        function buildDynamicGradingGrid() {
+            initPageMaxScores();
+            dynamicPartsGrid.innerHTML = '';
+            for (let p = 1; p <= state.pagesPerStudent; p++) {
+                const cell = document.createElement('div');
+                cell.id = `cell-box-${p}`;
+                cell.className = 'scrub-cell-box bg-slate-800 p-1.5 rounded-xl border border-slate-700 flex flex-col items-center transition-all select-none';
+                cell.innerHTML = `
+                    <div id="max-zone-${p}" class="scrub-zone text-[10px] text-slate-400 hover:text-indigo-300 px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-700/80 mb-1" title="按住上下拉動修改 P${p} 滿分">
+                        P${p}(<span id="max-val-${p}" class="font-bold text-indigo-300">${state.pageMaxScores[p]}</span>)
+                    </div>
+                    <div id="score-zone-${p}" class="scrub-zone w-full py-1.5 rounded-lg bg-slate-950/60 flex items-center justify-center" title="按住上下拉動調整 P${p} 得分">
+                        <span id="score-val-${p}" class="text-base font-extrabold text-slate-400">-</span>
+                    </div>
+                `;
+                dynamicPartsGrid.appendChild(cell);
+
+                attachScrubGesture(document.getElementById(`max-zone-${p}`), 'max', p);
+                attachScrubGesture(document.getElementById(`score-zone-${p}`), 'score', p);
+            }
+            updateGradingCardUI();
+            syncSliderWithTarget();
+        }
+
+        scoreRangeSlider.addEventListener('input', (e) => {
+            setTargetValue(activeTarget.type, activeTarget.page, parseFloat(e.target.value));
+        });
+
+        document.querySelectorAll('.step-score-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const delta = parseFloat(btn.dataset.step);
+                const p = activeTarget.page;
+                if (activeTarget.type === 'max') {
+                    const cur = parseFloat(state.pageMaxScores[p]) || 10;
+                    setTargetValue('max', p, cur + delta);
+                } else {
+                    const idx = state.pdfDoc ? Math.floor((state.currentPage - 1) / state.pagesPerStudent) : 0;
+                    const existing = state.studentsData[idx]?.scores[p];
+                    const cur = (existing !== undefined && existing !== '') ? parseFloat(existing) : 0;
+                    setTargetValue('score', p, cur + delta);
+                }
+            });
+        });
+
+        document.getElementById('slider-full-btn').addEventListener('click', () => {
+            const p = activeTarget.page;
+            activeTarget.type = 'score';
+            setTargetValue('score', p, parseFloat(state.pageMaxScores[p]) || 10);
+        });
+
+        function updatePagesPerStudent(newVal) {
+            const val = Math.max(1, Math.min(20, Math.round(newVal)));
+            state.pagesPerStudent = val;
+            pagesDisplayEl.textContent = val;
+            buildDynamicGradingGrid();
+            if (state.pdfDoc) {
+                initStudentsData();
+                renderStudentSidebar();
+                updateHeaderAndCard();
+                scheduleAutoSave(false);
+            }
+            showToast(`已設定為每位學生 ${val} 頁`);
+        }
+
+        document.getElementById('dec-pages-btn').addEventListener('click', () => {
+            updatePagesPerStudent(state.pagesPerStudent - 1);
+        });
+        document.getElementById('inc-pages-btn').addEventListener('click', () => {
+            updatePagesPerStudent(state.pagesPerStudent + 1);
+        });
+
+        (() => {
+            let dragging = false, startY = 0, startPages = 4;
+            pagesDisplayEl.addEventListener('pointerdown', (e) => {
+                pagesDisplayEl.setPointerCapture(e.pointerId);
+                dragging = true;
+                startY = e.clientY;
+                startPages = state.pagesPerStudent;
+            });
+            pagesDisplayEl.addEventListener('pointermove', (e) => {
+                if (!dragging) return;
+                const diff = Math.round((startY - e.clientY) / 16);
+                const next = Math.max(1, Math.min(20, startPages + diff));
+                if (next !== state.pagesPerStudent) {
+                    state.pagesPerStudent = next;
+                    pagesDisplayEl.textContent = next;
+                }
+            });
+            pagesDisplayEl.addEventListener('pointerup', (e) => {
+                if (!dragging) return;
+                dragging = false;
+                try { pagesDisplayEl.releasePointerCapture(e.pointerId); } catch (_) {}
+                updatePagesPerStudent(state.pagesPerStudent);
+            });
+        })();
+
+        buildDynamicGradingGrid();
+
+        function renderStudentSidebar() {
+            if (!state.pdfDoc) return;
+            const currentStudentIdx = Math.floor((state.currentPage - 1) / state.pagesPerStudent);
+            studentListEl.innerHTML = '';
+
+            state.studentsData.forEach((st, idx) => {
+                const startP = idx * state.pagesPerStudent + 1;
+                const endP = Math.min(state.totalPages, (idx + 1) * state.pagesPerStudent);
+                const isActive = idx === currentStudentIdx;
+                const totalScore = calculateStudentTotal(st);
+                const hasScore = Object.values(st.scores).some(v => v !== '' && v !== undefined);
+
+                const btn = document.createElement('button');
+                btn.className = `w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between ${
+                    isActive 
+                    ? 'bg-indigo-600/20 border-indigo-500 text-white shadow' 
+                    : 'bg-slate-800/50 border-slate-800 text-slate-300 hover:bg-slate-800'
+                }`;
+                
+                btn.innerHTML = `
+                    <div class="truncate pr-2">
+                        <div class="text-xs font-bold truncate">${st.name}</div>
+                        <div class="text-[11px] text-slate-400">第 ${startP}-${endP} 頁</div>
+                    </div>
+                    <div class="shrink-0 flex items-center gap-1.5">
+                        ${hasScore ? `<span class="text-xs font-bold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300">${totalScore}分</span>` : `<span class="text-[11px] text-slate-500">未計分</span>`}
+                    </div>
+                `;
+
+                btn.addEventListener('click', () => {
+                    goToPage(startP);
+                    if (window.innerWidth < window.innerHeight) {
+                        setSidebarState(false);
+                    }
+                });
+                studentListEl.appendChild(btn);
+            });
+        }
+
+        function calculateStudentTotal(st) {
+            if (!st) return 0;
+            let sum = 0;
+            for (let p = 1; p <= state.pagesPerStudent; p++) {
+                const val = parseFloat(st.scores[p]);
+                if (!isNaN(val)) sum += val;
+            }
+            return Math.round(sum * 10) / 10;
+        }
+
+        function updateHeaderAndCard() {
+            if (!state.pdfDoc) return;
+            const idx = Math.floor((state.currentPage - 1) / state.pagesPerStudent);
+            const st = state.studentsData[idx];
+            const subPage = ((state.currentPage - 1) % state.pagesPerStudent) + 1;
+
+            document.getElementById('badge-student-name').textContent = st ? st.name : `學生 #${idx + 1}`;
+            document.getElementById('badge-page-info').textContent = `P.${subPage}/${state.pagesPerStudent} (${state.currentPage}/${state.totalPages})`;
+
+            activeTarget = { type: 'score', page: subPage };
+            updateGradingCardUI();
+            renderStudentSidebar();
+        }
+
+        function updateGradingCardUI() {
+            if (!state.pdfDoc) {
+                for (let p = 1; p <= state.pagesPerStudent; p++) {
+                    const scoreLabel = document.getElementById(`score-val-${p}`);
+                    if (scoreLabel) {
+                        scoreLabel.textContent = '-';
+                        scoreLabel.classList.remove('text-amber-300');
+                        scoreLabel.classList.add('text-slate-400');
+                    }
+                }
+                totalScoreEl.textContent = '0';
+                return;
+            }
+            const idx = Math.floor((state.currentPage - 1) / state.pagesPerStudent);
+            const st = state.studentsData[idx];
+            if (!st) return;
+
+            studentNameInput.value = st.name;
+            for (let p = 1; p <= state.pagesPerStudent; p++) {
+                const scoreLabel = document.getElementById(`score-val-${p}`);
+                if (scoreLabel) {
+                    const val = st.scores[p];
+                    if (val !== undefined && val !== '') {
+                        scoreLabel.textContent = val;
+                        scoreLabel.classList.remove('text-slate-400');
+                        scoreLabel.classList.add('text-amber-300');
+                    } else {
+                        scoreLabel.textContent = '-';
+                        scoreLabel.classList.remove('text-amber-300');
+                        scoreLabel.classList.add('text-slate-400');
+                    }
+                }
+            }
+            totalScoreEl.textContent = calculateStudentTotal(st);
+            syncSliderWithTarget();
+        }
+
+        studentNameInput.addEventListener('input', (e) => {
+            if (!state.pdfDoc) return;
+            const idx = Math.floor((state.currentPage - 1) / state.pagesPerStudent);
+            if (state.studentsData[idx]) {
+                state.studentsData[idx].name = e.target.value;
+                document.getElementById('badge-student-name').textContent = e.target.value;
+                renderStudentSidebar();
+                scheduleAutoSave(false);
+            }
+        });
+
+        document.getElementById('stamp-total-btn').addEventListener('click', () => {
+            if (!state.pdfDoc) return;
+            const total = totalScoreEl.textContent;
+            const maxTotal = getMaxTotalScore();
+            if (!state.annotations[state.currentPage]) state.annotations[state.currentPage] = [];
+            
+            state.redoStack[state.currentPage] = []; // 清空重做紀錄
+            
+            state.annotations[state.currentPage].push({
+                type: 'stamp',
+                text: `${total} / ${maxTotal}`,
+                x: 0.85,
+                y: 0.08,
+                color: '#e11d48',
+                size: 26,
+                box: true
+            });
+            redrawAnnotations();
+            scheduleAutoSave(false);
+            showToast(`已蓋上總分印章：${total} / ${maxTotal}`);
+        });
+
+        async function goToPage(pageNum) {
+            if (!state.pdfDoc) return;
+            const target = Math.max(1, Math.min(state.totalPages, pageNum));
+            if (target === state.currentPage) return;
+            state.currentPage = target;
+            await renderPage(state.currentPage);
+            updateHeaderAndCard();
+            scheduleAutoSave(false);
+            viewerScrollArea.scrollTo({ top: 0, behavior: 'smooth' });
+        }
+
+        document.getElementById('prev-page-btn').addEventListener('click', () => {
+            if (state.currentPage > 1) {
+                goToPage(state.currentPage - 1);
+            } else {
+                showToast('已經是第一頁');
+            }
+        });
+
+        document.getElementById('next-page-btn').addEventListener('click', () => {
+            if (state.currentPage < state.totalPages) {
+                goToPage(state.currentPage + 1);
+            } else {
+                showToast('已經是最後一頁');
+            }
+        });
+
+        document.getElementById('prev-student-same-page-btn').addEventListener('click', () => {
+            if (!state.pdfDoc) return;
+            const target = state.currentPage - state.pagesPerStudent;
+            if (target >= 1) {
+                goToPage(target);
+                const idx = Math.floor((target - 1) / state.pagesPerStudent);
+                const subP = ((target - 1) % state.pagesPerStudent) + 1;
+                showToast(`已跳至：${state.studentsData[idx]?.name || ''} (第 ${subP} 頁)`);
+            } else {
+                showToast('已經是第一位學生的該頁！');
+            }
+        });
+
+        document.getElementById('next-student-same-page-btn').addEventListener('click', () => {
+            if (!state.pdfDoc) return;
+            const target = state.currentPage + state.pagesPerStudent;
+            if (target <= state.totalPages) {
+                goToPage(target);
+                const idx = Math.floor((target - 1) / state.pagesPerStudent);
+                const subP = ((target - 1) % state.pagesPerStudent) + 1;
+                showToast(`已跳至：${state.studentsData[idx]?.name || ''} (第 ${subP} 頁)`);
+            } else {
+                showToast('已經是最後一位學生的該頁！');
+            }
+        });
+
+        document.getElementById('zoom-in-btn').addEventListener('click', async () => {
+            if (!state.pdfDoc) return;
+            state.scale = Math.min(2.8, state.scale + 0.2);
+            await renderPage(state.currentPage);
+        });
+
+        document.getElementById('zoom-out-btn').addEventListener('click', async () => {
+            if (!state.pdfDoc) return;
+            state.scale = Math.max(0.5, state.scale - 0.2);
+            await renderPage(state.currentPage);
+        });
+
+        // 雙指捏合縮放與拖曳引擎 (Pinch-to-Zoom & 2-Finger Pan)
+        let pinchStartDist = 0;
+        let pinchStartScale = 1.25;
+        let pinchRatio = 1;
+        let pinchStartMidX = 0;
+        let pinchStartMidY = 0;
+        let pinchStartScrollLeft = 0;
+        let pinchStartScrollTop = 0;
+
+        function getTouchDistance(t1, t2) {
+            return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+        }
+
+        viewerScrollArea.addEventListener('touchstart', (e) => {
+            if (!state.pdfDoc) return;
+            if (e.touches.length === 2) {
+                state.isPinching = true;
+                if (state.isDrawing) {
+                    state.isDrawing = false;
+                    state.activePointerId = null;
+                    state.activeTouchId = null;
+                    state.currentStroke = null;
+                }
+                e.preventDefault();
+                pinchStartDist = getTouchDistance(e.touches[0], e.touches[1]);
+                pinchStartScale = state.scale;
+                pinchRatio = 1;
+
+                const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                pinchStartMidX = midX;
+                pinchStartMidY = midY;
+                pinchStartScrollLeft = viewerScrollArea.scrollLeft;
+                pinchStartScrollTop = viewerScrollArea.scrollTop;
+            }
+        }, { passive: false });
+
+        viewerScrollArea.addEventListener('touchmove', (e) => {
+            if (!state.pdfDoc) return;
+            if (state.isPinching && e.touches.length === 2) {
+                e.preventDefault();
+                
+                const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                const curDist = getTouchDistance(e.touches[0], e.touches[1]);
+                
+                // 處理雙指縮放
+                if (pinchStartDist > 10) {
+                    const rawRatio = curDist / pinchStartDist;
+                    const targetScale = Math.max(0.5, Math.min(2.8, pinchStartScale * rawRatio));
+                    pinchRatio = targetScale / pinchStartScale;
+                    canvasWrapper.style.transform = `scale(${pinchRatio})`;
+                    document.getElementById('zoom-level-text').textContent = `${Math.round(targetScale * 100)}%`;
+                }
+
+                // 處理雙指拖曳 (Panning)
+                const deltaX = midX - pinchStartMidX;
+                const deltaY = midY - pinchStartMidY;
+                viewerScrollArea.scrollLeft = pinchStartScrollLeft - deltaX;
+                viewerScrollArea.scrollTop = pinchStartScrollTop - deltaY;
+            }
+        }, { passive: false });
+
+        viewerScrollArea.addEventListener('touchend', async (e) => {
+            if (state.isPinching && e.touches.length < 2) {
+                state.isPinching = false;
+                const finalScale = Math.max(0.5, Math.min(2.8, pinchStartScale * pinchRatio));
+                
+                // 記錄當前的捲動位置，以便重繪後保持
+                const currentScrollLeft = viewerScrollArea.scrollLeft;
+                const currentScrollTop = viewerScrollArea.scrollTop;
+                
+                state.scale = finalScale;
+                await renderPage(state.currentPage);
+                
+                // 重繪後恢復捲動位置
+                viewerScrollArea.scrollLeft = currentScrollLeft;
+                viewerScrollArea.scrollTop = currentScrollTop;
+                
+                scheduleAutoSave(false);
+            }
+        });
+
+        document.querySelectorAll('.tool-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.tool-btn').forEach(b => {
+                    b.classList.remove('active', 'bg-rose-600', 'text-white', 'bg-slate-700');
+                });
+                btn.classList.add('active', 'bg-rose-600', 'text-white');
+                state.currentTool = btn.dataset.tool;
+            });
+        });
+
+        const palmBtn = document.getElementById('palm-reject-btn');
+        const palmText = document.getElementById('palm-status-text');
+        palmBtn.addEventListener('click', () => {
+            state.palmRejection = !state.palmRejection;
+            if (state.palmRejection) {
+                palmBtn.className = 'bg-emerald-600/20 border border-emerald-500/50 text-emerald-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 transition active:scale-95';
+                palmText.textContent = 'Pencil 專用';
+                showToast('已開啟防誤觸：僅 Apple Pencil 可書寫，手指專責捲動與雙指縮放');
+            } else {
+                palmBtn.className = 'bg-amber-600/20 border border-amber-500/50 text-amber-300 px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 transition active:scale-95';
+                palmText.textContent = '手指+筆均可';
+                showToast('已關閉防誤觸：單指與觸控筆皆可書寫，雙指可縮放');
+            }
+        });
+
+        // 復原 (Undo)
+        document.getElementById('undo-btn').addEventListener('click', () => {
+            const list = state.annotations[state.currentPage];
+            if (list && list.length > 0) {
+                if (!state.redoStack[state.currentPage]) state.redoStack[state.currentPage] = [];
+                const item = list.pop();
+                state.redoStack[state.currentPage].push(item);
+                redrawAnnotations();
+                scheduleAutoSave(false);
+                showToast('已復原上一筆標記');
+            }
+        });
+
+        // 重做 (Redo)
+        document.getElementById('redo-btn').addEventListener('click', () => {
+            const rList = state.redoStack[state.currentPage];
+            if (rList && rList.length > 0) {
+                if (!state.annotations[state.currentPage]) state.annotations[state.currentPage] = [];
+                const item = rList.pop();
+                state.annotations[state.currentPage].push(item);
+                redrawAnnotations();
+                scheduleAutoSave(false);
+                showToast('已重做標記');
+            }
+        });
+
+        function getNormalizedPosFromClient(clientX, clientY) {
+            const rect = drawCanvas.getBoundingClientRect();
+            return {
+                x: (clientX - rect.left) / rect.width,
+                y: (clientY - rect.top) / rect.height
+            };
+        }
+
+        function beginNewStrokeAt(pos) {
+            if (!state.annotations[state.currentPage]) {
+                state.annotations[state.currentPage] = [];
+            }
+
+            if (state.currentTool.startsWith('stamp-')) {
+                const stampMap = {
+                    'stamp-tick': { text: '✓', color: '#16a34a', size: 32 },
+                    'stamp-cross': { text: '✗', color: '#e11d48', size: 32 },
+                    'stamp-1': { text: '+1', color: '#d97706', size: 26 },
+                    'stamp-2': { text: '+2', color: '#d97706', size: 26 }
+                };
+                const cfg = stampMap[state.currentTool];
+                state.redoStack[state.currentPage] = []; // 清空重做紀錄
+                state.annotations[state.currentPage].push({
+                    type: 'stamp',
+                    text: cfg.text,
+                    x: pos.x,
+                    y: pos.y,
+                    color: cfg.color,
+                    size: cfg.size,
+                    box: false
+                });
+                redrawAnnotations();
+                scheduleAutoSave(false);
+                return false;
+            }
+
+            if (state.currentTool === 'eraser') {
+                eraseAt(pos);
+                state.isDrawing = true;
+                return true;
+            }
+
+            state.isDrawing = true;
+            state.redoStack[state.currentPage] = []; // 清空重做紀錄
+            
+            const isHighlighter = state.currentTool === 'highlighter';
+            state.currentStroke = {
+                type: 'stroke',
+                points: [pos],
+                color: isHighlighter ? '#facc15' : '#e11d48',
+                width: isHighlighter ? 16 : 2.8,
+                alpha: isHighlighter ? 0.38 : 1
+            };
+            state.annotations[state.currentPage].push(state.currentStroke);
+            redrawAnnotations();
+            return true;
+        }
+
+        function appendPointToStroke(pos) {
+            if (state.currentTool === 'eraser') {
+                eraseAt(pos);
+            } else if (state.currentStroke) {
+                state.currentStroke.points.push(pos);
+            }
+        }
+
+        drawCanvas.addEventListener('touchstart', (e) => {
+            if (!state.pdfDoc || state.isPinching) return;
+
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                const isStylus = (t.touchType === 'stylus');
+
+                if (isStylus || (!state.palmRejection && e.touches.length === 1)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+
+                    if (state.isDrawing) {
+                        state.isDrawing = false;
+                        state.currentStroke = null;
+                    }
+
+                    const pos = getNormalizedPosFromClient(t.clientX, t.clientY);
+                    if (beginNewStrokeAt(pos)) {
+                        state.activeTouchId = t.identifier;
+                        state.activePointerId = null;
+                    }
+                    return;
+                }
+            }
+        }, { passive: false });
+
+        drawCanvas.addEventListener('touchmove', (e) => {
+            if (!state.isDrawing || state.activeTouchId === null || state.isPinching) return;
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (t.identifier === state.activeTouchId) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const pos = getNormalizedPosFromClient(t.clientX, t.clientY);
+                    appendPointToStroke(pos);
+                    if (state.currentTool !== 'eraser') {
+                        redrawAnnotations();
+                    }
+                    return;
+                }
+            }
+        }, { passive: false });
+
+        function handleTouchEndOrCancel(e) {
+            if (!state.isDrawing || state.activeTouchId === null) return;
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                const t = e.changedTouches[i];
+                if (t.identifier === state.activeTouchId) {
+                    e.preventDefault();
+                    state.isDrawing = false;
+                    state.activeTouchId = null;
+                    state.currentStroke = null;
+                    redrawAnnotations();
+                    scheduleAutoSave(false);
+                    return;
+                }
+            }
+        }
+
+        drawCanvas.addEventListener('touchend', handleTouchEndOrCancel, { passive: false });
+        drawCanvas.addEventListener('touchcancel', handleTouchEndOrCancel, { passive: false });
+
+        drawCanvas.addEventListener('pointerdown', (e) => {
+            if (!state.pdfDoc || state.isPinching) return;
+            if (e.pointerType === 'touch' || e.pointerType === 'pen') return;
+
+            e.preventDefault();
+            e.stopPropagation();
+
+            if (state.isDrawing) {
+                state.isDrawing = false;
+                state.currentStroke = null;
+            }
+
+            const pos = getNormalizedPosFromClient(e.clientX, e.clientY);
+            if (beginNewStrokeAt(pos)) {
+                state.activePointerId = e.pointerId;
+                state.activeTouchId = null;
+            }
+        });
+
+        drawCanvas.addEventListener('pointermove', (e) => {
+            if (!state.isDrawing || state.activePointerId === null || state.isPinching) return;
+            if (e.pointerId !== state.activePointerId) return;
+            e.preventDefault();
+
+            const events = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : [e];
+            for (const ev of events) {
+                const pos = getNormalizedPosFromClient(ev.clientX, ev.clientY);
+                appendPointToStroke(pos);
+            }
+            if (state.currentTool !== 'eraser') {
+                redrawAnnotations();
+            }
+        });
+
+        function finishPointerStroke(e) {
+            if (!state.isDrawing || state.activePointerId === null) return;
+            if (e && e.pointerId !== state.activePointerId) return;
+            state.isDrawing = false;
+            state.activePointerId = null;
+            state.currentStroke = null;
+            redrawAnnotations();
+            scheduleAutoSave(false);
+        }
+
+        window.addEventListener('pointerup', finishPointerStroke);
+        window.addEventListener('pointercancel', finishPointerStroke);
+
+        function eraseAt(pos) {
+            const list = state.annotations[state.currentPage];
+            if (!list || list.length === 0) return;
+            const threshold = 0.035;
+            const originalLength = list.length;
+            
+            state.annotations[state.currentPage] = list.filter(item => {
+                if (item.type === 'stamp') {
+                    return Math.hypot(item.x - pos.x, item.y - pos.y) > threshold * 1.5;
+                }
+                if (item.type === 'stroke') {
+                    return !item.points.some(pt => Math.hypot(pt.x - pos.x, pt.y - pos.y) < threshold);
+                }
+                return true;
+            });
+            
+            if (state.annotations[state.currentPage].length < originalLength) {
+                state.redoStack[state.currentPage] = []; // 如果真的有擦除，清空重做紀錄
+            }
+            redrawAnnotations();
+        }
+
+        const exportModal = document.getElementById('export-modal');
+        document.getElementById('export-modal-btn').addEventListener('click', () => {
+            if (!state.pdfDoc) {
+                showToast('請先載入試卷 PDF！');
+                return;
+            }
+            exportModal.classList.remove('hidden');
+        });
+
+        document.getElementById('close-export-modal').addEventListener('click', () => {
+            exportModal.classList.add('hidden');
+        });
+
+        function arrayBufferToBase64(buffer) {
+            let binary = '';
+            const bytes = new Uint8Array(buffer);
+            const chunkSize = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunkSize) {
+                binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+            }
+            return btoa(binary);
+        }
+
+        function base64ToArrayBuffer(base64) {
+            const binary = atob(base64);
+            const len = binary.length;
+            const bytes = new Uint8Array(len);
+            for (let i = 0; i < len; i++) {
+                bytes[i] = binary.charCodeAt(i);
+            }
+            return bytes.buffer;
+        }
+
+        document.getElementById('download-progress-btn').addEventListener('click', () => {
+            if (!state.pdfDoc || !state.pdfBytes) return;
+            try {
+                showToast('正在打包進度檔，請稍候...');
+                const backupObj = {
+                    version: 1,
+                    pdfFileName: state.pdfFileName,
+                    totalPages: state.totalPages,
+                    currentPage: state.currentPage,
+                    pagesPerStudent: state.pagesPerStudent,
+                    scale: state.scale,
+                    annotations: state.annotations,
+                    studentsData: state.studentsData,
+                    pageMaxScores: state.pageMaxScores,
+                    pdfBase64: arrayBufferToBase64(state.pdfBytes),
+                    exportedAt: new Date().toISOString()
+                };
+                const blob = new Blob([JSON.stringify(backupObj)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `試卷批改進度備份_${new Date().toISOString().slice(0,10)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                showToast('已下載批改進度備份檔 (.JSON)！');
+            } catch (err) {
+                console.error(err);
+                showToast('打包進度檔失敗，請重試。');
+            }
+        });
+
+        document.getElementById('progress-upload').addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            try {
+                showToast('正在還原批改進度檔...');
+                const text = await file.text();
+                const backupObj = JSON.parse(text);
+                if (!backupObj.pdfBase64) throw new Error('無效的進度檔');
+                const arrayBuffer = base64ToArrayBuffer(backupObj.pdfBase64);
+                await loadPdfAndState(arrayBuffer, backupObj, backupObj.pdfFileName);
+                scheduleAutoSave(true);
+                exportModal.classList.add('hidden');
+                showToast(`已成功還原批改進度（第 ${state.currentPage} 頁）！`);
+            } catch (err) {
+                console.error(err);
+                showToast('讀取進度檔失敗，請確認選擇正確的 .JSON 檔案。');
+            } finally {
+                e.target.value = '';
+            }
+        });
+
+        document.getElementById('download-csv-btn').addEventListener('click', () => {
+            if (!state.pdfDoc) return;
+            const headers = ['學生編號', '學生姓名/班號'];
+            for (let p = 1; p <= state.pagesPerStudent; p++) {
+                headers.push(`P${p}(滿分${state.pageMaxScores[p] || 0})`);
+            }
+            headers.push(`總分(滿分${getMaxTotalScore()})`);
+
+            const rows = [headers];
+            state.studentsData.forEach((st, i) => {
+                const row = [i + 1, `"${st.name.replace(/"/g, '""')}"`];
+                for (let p = 1; p <= state.pagesPerStudent; p++) {
+                    row.push(st.scores[p] ?? '');
+                }
+                row.push(calculateStudentTotal(st));
+                rows.push(row);
+            });
+
+            const csvContent = '\uFEFF' + rows.map(r => r.join(',')).join('\n');
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `試卷批改成績表_${new Date().toISOString().slice(0,10)}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('已匯出 Excel (CSV) 成績表！');
+        });
+
+        document.getElementById('download-pdf-btn').addEventListener('click', async () => {
+            if (!state.pdfBytes || !state.pdfDoc) return;
+            const progressEl = document.getElementById('export-progress');
+            progressEl.classList.remove('hidden');
+
+            try {
+                const { PDFDocument, degrees } = PDFLib;
+                const pdfDoc = await PDFDocument.load(state.pdfBytes);
+                const pages = pdfDoc.getPages();
+
+                for (let pageNum = 1; pageNum <= pages.length; pageNum++) {
+                    const pageAnns = state.annotations[pageNum];
+                    if (!pageAnns || pageAnns.length === 0) continue;
+
+                    const page = pages[pageNum - 1];
+                    const pdfJsPage = await state.pdfDoc.getPage(pageNum);
+                    const visualViewport = pdfJsPage.getViewport({ scale: 1 });
+                    const visualW = visualViewport.width;
+                    const visualH = visualViewport.height;
+
+                    const offCanvas = document.createElement('canvas');
+                    const exportScale = 2;
+                    offCanvas.width = Math.round(visualW * exportScale);
+                    offCanvas.height = Math.round(visualH * exportScale);
+                    const ctx = offCanvas.getContext('2d');
+                    ctx.scale(exportScale, exportScale);
+
+                    pageAnns.forEach(item => {
+                        if (item.type === 'stroke' && item.points && item.points.length >= 1) {
+                            ctx.save();
+                            ctx.lineCap = 'round';
+                            ctx.lineJoin = 'round';
+                            ctx.strokeStyle = item.color;
+                            ctx.fillStyle = item.color;
+                            ctx.lineWidth = item.width;
+                            ctx.globalAlpha = item.alpha || 1;
+                            if (item.points.length === 1) {
+                                ctx.beginPath();
+                                ctx.arc(item.points[0].x * visualW, item.points[0].y * visualH, item.width / 2, 0, Math.PI * 2);
+                                ctx.fill();
+                            } else {
+                                ctx.beginPath();
+                                ctx.moveTo(item.points[0].x * visualW, item.points[0].y * visualH);
+                                for (let i = 1; i < item.points.length; i++) {
+                                    ctx.lineTo(item.points[i].x * visualW, item.points[i].y * visualH);
+                                }
+                                ctx.stroke();
+                            }
+                            ctx.restore();
+                        } else if (item.type === 'stamp') {
+                            ctx.save();
+                            const fontSize = item.size || 28;
+                            ctx.font = `bold ${fontSize}px 'Inter', 'Noto Sans TC', sans-serif`;
+                            ctx.fillStyle = item.color || '#e11d48';
+                            ctx.textAlign = 'center';
+                            ctx.textBaseline = 'middle';
+                            if (item.box) {
+                                const m = ctx.measureText(item.text);
+                                const bw = m.width + 24;
+                                const bh = fontSize + 12;
+                                ctx.strokeStyle = item.color || '#e11d48';
+                                ctx.lineWidth = 2.5;
+                                ctx.strokeRect(item.x * visualW - bw / 2, item.y * visualH - bh / 2, bw, bh);
+                            }
+                            ctx.fillText(item.text, item.x * visualW, item.y * visualH);
+                            ctx.restore();
+                        }
+                    });
+
+                    const pngDataUrl = offCanvas.toDataURL('image/png');
+                    const pngImage = await pdfDoc.embedPng(pngDataUrl);
+
+                    const cropBox = page.getCropBox();
+                    const rawRotation = ((page.getRotation().angle % 360) + 360) % 360;
+
+                    let drawOptions = {
+                        x: cropBox.x,
+                        y: cropBox.y,
+                        width: cropBox.width,
+                        height: cropBox.height
+                    };
+
+                    if (rawRotation === 90) {
+                        drawOptions = {
+                            x: cropBox.x,
+                            y: cropBox.y + cropBox.height,
+                            width: cropBox.height,
+                            height: cropBox.width,
+                            rotate: degrees(-90)
+                        };
+                    } else if (rawRotation === 180) {
+                        drawOptions = {
+                            x: cropBox.x + cropBox.width,
+                            y: cropBox.y + cropBox.height,
+                            width: cropBox.width,
+                            height: cropBox.height,
+                            rotate: degrees(180)
+                        };
+                    } else if (rawRotation === 270) {
+                        drawOptions = {
+                            x: cropBox.x + cropBox.width,
+                            y: cropBox.y,
+                            width: cropBox.height,
+                            height: cropBox.width,
+                            rotate: degrees(90)
+                        };
+                    }
+
+                    page.drawImage(pngImage, drawOptions);
+                }
+
+                const modifiedPdfBytes = await pdfDoc.save();
+                const blob = new Blob([modifiedPdfBytes], { type: 'application/pdf' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `已批改試卷_${new Date().toISOString().slice(0,10)}.pdf`;
+                a.click();
+                URL.revokeObjectURL(url);
+
+                showToast('已成功匯出批改版 PDF！');
+                exportModal.classList.add('hidden');
+            } catch (err) {
+                console.error(err);
+                showToast('匯出 PDF 時發生錯誤，請重試。');
+            } finally {
+                progressEl.classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
